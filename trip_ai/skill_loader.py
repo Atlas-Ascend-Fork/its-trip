@@ -16,12 +16,48 @@ from typing import Any
 from .agents.core import Skill, SkillMetadata
 
 
+def _parse_value(v: str) -> Any:
+    v = v.strip()
+    if v.startswith("[") and v.endswith("]"):
+        inner = v[1:-1].strip()
+        if not inner:
+            return []
+        return [x.strip().strip("'\"") for x in inner.split(",")]
+    if v in ("[]", "{}"):
+        return [] if v == "[]" else {}
+    return v.strip().strip("'\"")
+
+
+def _parse_block(fm_lines: list[str], start: int) -> tuple[Any, int]:
+    """Parse an indented block list or dict, returning its value and next index."""
+    j = start + 1
+    items: list[Any] = []
+    obj: dict[str, Any] = {}
+    mode = None
+    while j < len(fm_lines) and (fm_lines[j].startswith("  ") or fm_lines[j].startswith("\t")):
+        ln = fm_lines[j].lstrip()
+        if ln.startswith("- "):
+            mode = "list"
+            items.append(ln[2:].strip().strip("'\""))
+        elif ":" in ln:
+            mode = "dict"
+            k2, v2 = ln.split(":", 1)
+            obj[k2.strip()] = _parse_value(v2)
+        j += 1
+    return (items if mode == "list" else obj), j
+
+
 def _parse_front_matter(text: str) -> tuple[dict[str, Any], str]:
     """
     Very small YAML-frontmatter parser supporting simple scalars/lists/dicts.
     We intentionally keep it minimal to avoid extra deps (PyYAML).
     """
+    end_marker = "-->"
     s = text.lstrip()
+    if s.startswith("<!--"):
+        end = s.find(end_marker)
+        if end != -1:
+            s = s[end + len(end_marker):].lstrip()
     if not s.startswith("---"):
         return {}, text
     parts = s.split("\n")
@@ -34,18 +70,7 @@ def _parse_front_matter(text: str) -> tuple[dict[str, Any], str]:
     if end_idx is None:
         return {}, text
     fm_lines = parts[1:end_idx]
-    body = "\n".join(parts[end_idx + 1 :]).lstrip("\n")
-
-    def parse_value(v: str) -> Any:
-        v = v.strip()
-        if v.startswith("[") and v.endswith("]"):
-            inner = v[1:-1].strip()
-            if not inner:
-                return []
-            return [x.strip().strip("'\"") for x in inner.split(",")]
-        if v in ("[]", "{}"):
-            return [] if v == "[]" else {}
-        return v.strip().strip("'\"")
+    body = "\n".join(parts[end_idx + 1:]).lstrip("\n")
 
     data: dict[str, Any] = {}
     i = 0
@@ -62,24 +87,9 @@ def _parse_front_matter(text: str) -> tuple[dict[str, Any], str]:
         rest = rest.rstrip()
         if rest.strip() == "":
             # parse indented block list:
-            j = i + 1
-            items: list[Any] = []
-            obj: dict[str, Any] = {}
-            mode = None
-            while j < len(fm_lines) and (fm_lines[j].startswith("  ") or fm_lines[j].startswith("\t")):
-                ln = fm_lines[j].lstrip()
-                if ln.startswith("- "):
-                    mode = "list"
-                    items.append(ln[2:].strip().strip("'\""))
-                elif ":" in ln:
-                    mode = "dict"
-                    k2, v2 = ln.split(":", 1)
-                    obj[k2.strip()] = parse_value(v2)
-                j += 1
-            data[key] = items if mode == "list" else obj
-            i = j
+            data[key], i = _parse_block(fm_lines, i)
             continue
-        data[key] = parse_value(rest)
+        data[key] = _parse_value(rest)
         i += 1
 
     return data, body
